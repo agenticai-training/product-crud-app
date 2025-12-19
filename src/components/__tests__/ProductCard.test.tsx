@@ -20,7 +20,8 @@ describe("ProductCard", () => {
     );
 
     expect(screen.getByText("T")).toBeInTheDocument();
-    expect(screen.getByText("$10")).toBeInTheDocument();
+    // CES-13: Updated to match new price formatting
+    expect(screen.getByText("$10.00")).toBeInTheDocument();
     await user.click(screen.getByText("Edit"));
     expect(onEdit).toHaveBeenCalledWith(product);
     await user.click(screen.getByText("Delete"));
