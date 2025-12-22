@@ -1,0 +1,97 @@
+name: CI — Build, Test, Docker Smoke & Trivy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    name: Install, Test, Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'latest'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test --silent
+
+      - name: Build
+        run: npm run build --if-present
+
+  smoke-test-and-scan:
+    name: Build Docker image, smoke-test and Trivy scan
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@v4
+        with:
+          push: false
+          tags: product-crud-app:ci
+          file: Dockerfile
+
+      - name: Run container (background)
+        run: |
+          docker run -d --name product-crud-ci -p 8080:80 product-crud-app:ci || (docker ps -a && exit 1)
+
+      - name: Wait for container
+        run: |
+          echo "waiting for service..."
+          for i in {1..10}; do
+            if curl -sfS http://localhost:8080/ >/dev/null 2>&1; then
+              echo "service ready" && break
+            fi
+            sleep 2
+          done
+
+      - name: Smoke test
+        run: |
+          curl -sfS http://localhost:8080/ || (docker logs product-crud-ci && exit 1)
+
+      - name: Stop container
+        if: always()
+        run: |
+          docker stop product-crud-ci || true
+
+      - name: Trivy scan — CRITICAL (fail build)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --ignore-unfixed --format json --output trivy-critical.json --severity CRITICAL product-crud-app:ci || exit 1
+
+      - name: Trivy scan — HIGH (warnings only)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --ignore-unfixed --format json --output trivy-high.json --severity HIGH product-crud-app:ci || true
+
+      - name: Print Trivy summaries
+        run: |
+          echo "--- CRITICAL scan (table) ---"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --ignore-unfixed --format table --severity CRITICAL product-crud-app:ci || true
+          echo "--- HIGH scan (table) ---"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --ignore-unfixed --format table --severity HIGH product-crud-app:ci || true
+
+      - name: Upload Trivy reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-reports
+          path: |
+            trivy-critical.json
+            trivy-high.json
